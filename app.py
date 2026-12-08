@@ -10,7 +10,7 @@ import pricing
 MARKUP = 0.20  # XYZ wants to charge 20% over what FedEx bills
 
 # ---------------------------------------------------------------- your team (edit these)
-MEMBERS = ["[Arya Rao]", "[Matthew Muhlbauer]", "[Marc Sonnier]"]
+MEMBERS = ["Arya Rao", "Matthew Muhlbauer", "Marc Sonnier"]
 COURSE = "BAT 3305 · Fall 2026"
 
 st.set_page_config(page_title="XYZ Route & Rate", layout="centered")
