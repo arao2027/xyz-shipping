@@ -41,9 +41,8 @@ with tab_how:
 Answer one question at a time. Each new question appears once you answer the one before.
 
 1. Type the customer's **ZIP code**. The app shows the city so you can check it.
-2. Choose **Business** or **Home** delivery.
-3. Choose the **FedEx service** the customer picked (Ground, 2Day, etc.).
-4. Enter the box **weight** and **size**, then click **Get warehouse and price**.
+2. Choose the **FedEx service** the customer picked (Ground, 2Day, etc.).
+3. Enter the box **weight** and **size**, then click **Get warehouse and price**.
 
 Click **Start over** to clear everything for the next order.
 """)
@@ -56,7 +55,9 @@ Click **Start over** to clear everything for the next order.
 3. **Picks the warehouse.** The one in the **lower zone** wins. If both are in the same zone, the **closer** one wins.
 4. **Works out the billable weight.** FedEx charges big, light boxes by size:
    length × width × height ÷ 194. It bills whichever is bigger, that or the real weight.
-5. **Predicts the FedEx cost** from the zone, billable weight, service and home or business delivery.
+5. **Predicts the FedEx cost.** A machine-learning model starts from FedEx's published rate card and adjusts it
+   using what FedEx actually billed on 12,000 past XYZ shipments: fuel surcharges, extra handling for long boxes,
+   remote-area fees, and whether shipments to that area usually get residential charges.
 6. **Adds XYZ's 20% markup** to get the price to charge the customer.
 """)
 
@@ -66,20 +67,21 @@ Click **Start over** to clear everything for the next order.
 
     st.subheader("Key terms")
     st.table({
-        "Term": ["FedEx zone", "Billable weight", "Markup"],
+        "Term": ["FedEx zone", "Billable weight", "Long-box handling", "Delivery area surcharge", "Markup"],
         "Meaning": ["A price band based on distance. Higher zone = more expensive.",
                     "The weight FedEx charges for: the larger of the real weight and the size-based weight.",
+                    "An extra FedEx fee for boxes longer than 48 inches or very large overall.",
+                    "An extra FedEx fee for deliveries to remote or rural ZIP codes.",
                     "The 20% XYZ adds on top of the FedEx cost."],
     })
 
 # ---------------------------------------------------------------- quote tab
-def show_results(wh, residential, service, item, weight, length, width, height):
+def show_results(wh, service, item, weight, length, width, height):
     warehouse = wh["warehouse"]
-    zone = wh["zone_from_san_antonio"] if warehouse == "San Antonio" else wh["zone_from_fullerton"]
-    bw = pricing.billable_weight(weight, length, width, height)
-    fedex_cost = pricing.predict_charge(
-        ship_to_zip=wh["zip"], warehouse=warehouse, zone=zone, service=service, item=item.strip(),
-        weight_lb=weight, length_in=length, width_in=width, height_in=height, residential=residential)
+    with st.spinner("Calculating the price..."):
+        res = pricing.predict_details(wh["zip"], warehouse, service, item.strip(),
+                                      weight, length, width, height)
+    fedex_cost = float(res["predicted_cost"])
     customer_price = round(fedex_cost * (1 + MARKUP), 2)
 
     st.divider()
@@ -93,7 +95,7 @@ def show_results(wh, residential, service, item, weight, length, width, height):
     c2.metric("Expected FedEx cost", f"${fedex_cost:,.2f}")
     c3.metric("Charge the customer", f"${customer_price:,.2f}", help="FedEx cost + 20% markup")
 
-    na = lambda z: "n/a" if z is None else z
+    na = lambda z: "n/a" if z is None or z != z else int(z)
     zs, zf = wh["zone_from_san_antonio"], wh["zone_from_fullerton"]
     if zs is not None and zf is not None and zs != zf:
         reason = f"{warehouse} is in a lower FedEx zone, so it costs less to ship from there."
@@ -111,14 +113,19 @@ def show_results(wh, residential, service, item, weight, length, width, height):
 
     with st.expander("Package details used for the price"):
         dim = length * width * height / pricing.DIM_DIVISOR
+        bw = res.get("billable_weight") or pricing.billable_weight(weight, length, width, height)
+        das = {0: "None", 1: "Yes (delivery area)", 2: "Yes (extended area)", 3: "Yes (remote area)"}
         st.write(f"- Actual weight: **{weight:g} lb**")
         st.write(f"- Size-based (dimensional) weight: {length:g} × {width:g} × {height:g} ÷ 194 = **{dim:.1f} lb**")
-        st.write(f"- FedEx bills the larger, rounded up: **{bw} lb**")
-        st.write(f"- Service: **{service}**, delivery to a **{'home' if residential else 'business'}**")
-        st.write(f"- FedEx zone from {warehouse}: **{na(zone)}**")
+        st.write(f"- FedEx bills the larger, rounded up: **{bw:g} lb**")
+        st.write(f"- Service: **{service}**")
+        st.write(f"- FedEx zone from {warehouse}: **{na(res.get('zone'))}**")
+        st.write(f"- Long-box handling fee likely: **{'Yes' if res.get('is_long_box_ahs') else 'No'}**")
+        st.write(f"- Remote delivery area surcharge: **{das.get(res.get('das_tier'), 'None')}**")
+        st.write(f"- FedEx rate-card starting point: **${res['rule_baseline']:,.2f}**")
 
 
-BLANK_ANSWERS = {"q_zip": "", "q_delivery": None, "q_service": None, "q_item": "",
+BLANK_ANSWERS = {"q_zip": "", "q_service": None, "q_item": "",
                  "q_weight": 5.0, "q_length": 36.0, "q_width": 8.0, "q_height": 8.0}
 
 
@@ -141,23 +148,16 @@ def quote_steps():
         return
     st.success(f"📍 {wh['city']}, {wh['state']}")
 
-    # Step 2: business or home
-    st.subheader("2. Is it going to a business or a home?")
-    delivery = st.radio("Delivery to", ["Business", "Home"], index=None, horizontal=True,
-                        key="q_delivery", label_visibility="collapsed")
-    if delivery is None:
-        return
-
-    # Step 3: FedEx service
-    st.subheader("3. Which FedEx service did the customer choose?")
+    # Step 2: FedEx service
+    st.subheader("2. Which FedEx service did the customer choose?")
     service = st.selectbox("FedEx service", pricing.SERVICES, index=None,
                            placeholder="Choose a service", key="q_service", label_visibility="collapsed")
     if service is None:
         return
-    item = st.text_input("Item code (optional)", placeholder="e.g. ULTIMATE-60", key="q_item")
+    item = st.text_input("Item code (optional)", placeholder="e.g. XUP36-100", key="q_item")
 
-    # Step 4: the box
-    st.subheader("4. What is the box?")
+    # Step 3: the box
+    st.subheader("3. What is the box?")
     c1, c2, c3, c4 = st.columns(4)
     weight = c1.number_input("Weight (lb)", min_value=0.1, value=5.0, step=0.5, key="q_weight")
     length = c2.number_input("Length (in)", min_value=1.0, value=36.0, step=1.0, key="q_length")
@@ -168,7 +168,7 @@ def quote_steps():
     go = c1.button("Get warehouse and price", type="primary", use_container_width=True)
     c2.button("Start over", on_click=start_over, use_container_width=True)
     if go:
-        show_results(wh, delivery == "Home", service, item, weight, length, width, height)
+        show_results(wh, service, item, weight, length, width, height)
 
 
 with tab_quote:

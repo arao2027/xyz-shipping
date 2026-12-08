@@ -1,54 +1,49 @@
-"""Shipping charge for the XYZ app  --  PERSON 2 FILLS THIS IN.
+"""Shipping charge for the XYZ Route & Rate app (Job 2).
 
-The app calls predict_charge(...) with everything below and shows the number
-it returns. Replace the body of predict_charge with your real model (load it
-once at the top of this file, e.g. with joblib) and set IS_PLACEHOLDER = False.
-Keep the function name and arguments the same and the app needs no changes.
+Uses Person 2's model: predict_shipping_cost.py + model_part1/2/3.joblib
+(a LightGBM + XGBoost + CatBoost ensemble built on FedEx's rate sheets).
 """
+import math
 
-# While True, the app shows a yellow "demo price" warning above the result.
-IS_PLACEHOLDER = True
+from predict_shipping_cost import predict_shipping_cost
+
+# False = the real model is connected, so the app shows no "demo price" warning.
+IS_PLACEHOLDER = False
 
 DIM_DIVISOR = 194  # from FedEx: billable weight uses L x W x H / 194
 
+# The FedEx services the model was trained on (FedEx Freight left out: it is not parcel shipping).
 SERVICES = [
     "FedEx Ground",
-    "FedEx Home Delivery",
     "FedEx Express Saver",
     "FedEx 2Day",
-    "FedEx 2Day A.M.",
+    "FedEx 2Day AM",
     "FedEx Standard Overnight",
     "FedEx Priority Overnight",
+    "FedEx Priority Overnight Sat",
     "FedEx First Overnight",
 ]
 
 
 def billable_weight(weight_lb, length_in, width_in, height_in):
     """The bigger of the actual weight and the dimensional weight, rounded up to a whole pound."""
-    import math
     dim = (length_in * width_in * height_in) / DIM_DIVISOR
     return math.ceil(max(weight_lb, dim))
 
 
-def predict_charge(ship_to_zip, warehouse, zone, service, item,
-                   weight_lb, length_in, width_in, height_in, residential):
-    """Return the predicted FedEx charge in dollars (a float).
+def predict_details(ship_to_zip, warehouse, service, item, weight_lb, length_in, width_in, height_in):
+    """Everything the model returns for one package (dict), shipping from `warehouse`."""
+    return predict_shipping_cost(
+        dest_zip=ship_to_zip,
+        ship_via=service,
+        weight=weight_lb,
+        box_l=length_in, box_w=width_in, box_h=height_in,
+        origin=warehouse,
+        item=item or None,
+    )
 
-    ship_to_zip  5-digit string        warehouse  "San Antonio" or "Fullerton"
-    zone         FedEx zone from that warehouse (int, or None for PR/VI)
-    service      one of SERVICES       item       item code typed by the user (may be "")
-    weight_lb, length_in, width_in, height_in   box weight and size
-    residential  True if delivering to a home
-    """
-    # ---- PLACEHOLDER: a made-up formula so the app can be built and tested.
-    # ---- NOT the real model. Person 2 replaces everything below this line.
-    bw = billable_weight(weight_lb, length_in, width_in, height_in)
-    z = zone if zone is not None else 8
-    speed = {"FedEx Ground": 1.0, "FedEx Home Delivery": 1.0,
-             "FedEx Express Saver": 2.2, "FedEx 2Day": 2.6, "FedEx 2Day A.M.": 3.0,
-             "FedEx Standard Overnight": 3.8, "FedEx Priority Overnight": 4.3,
-             "FedEx First Overnight": 6.0}.get(service, 1.0)
-    cost = (7.5 + 0.55 * bw + 0.9 * (z - 2)) * speed
-    if residential:
-        cost += 2.5
-    return round(cost, 2)
+
+def predict_charge(ship_to_zip, warehouse, service, item, weight_lb, length_in, width_in, height_in, **_):
+    """Predicted FedEx charge in dollars (float)."""
+    return float(predict_details(ship_to_zip, warehouse, service, item,
+                                 weight_lb, length_in, width_in, height_in)["predicted_cost"])
